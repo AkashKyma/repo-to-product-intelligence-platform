@@ -1,8 +1,9 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { AnalysisReport } from '@/src/types/report';
+import { getWritableAppPath } from '@/src/lib/runtime/storage';
 
-const REPORTS_DIR = path.join(process.cwd(), '.data', 'reports');
+const REPORTS_DIR = getWritableAppPath('reports');
 
 async function ensureReportsDirectory() {
   await fs.mkdir(REPORTS_DIR, { recursive: true });
