@@ -1,5 +1,21 @@
 # Changelog
 
+## [PAP-457] - 2026-06-23
+
+### Fixed
+
+- Documented the reported post-analysis failure where users hit a `404` / `Report not found` page after a repository analysis had already been generated.
+- Documented that report recovery now uses browser-side caching in addition to server-local runtime storage.
+- Clarified that history now merges runtime-stored reports with browser-cached reports when available.
+- Clarified that report details can recover from browser cache when runtime-local server storage disappears between requests.
+- Updated setup/run guidance to explicitly include `npm install` before development and production commands.
+
+### Verified
+
+- Confirmed Grunt implementation commit exists: `dcbd4b8 feat(pap-457): implement Check once its Not Able to Do Any things Why Its Fall`
+- Confirmed PAP-457 implementation adds browser cache helpers, history/report client recovery flows, and graceful persistence fallbacks.
+- Confirmed documentation handoff now explains why the issue happens in ephemeral or instance-rotating deployments.
+
 ## [PAP-456] - 2026-06-23
 
 ### Fixed
