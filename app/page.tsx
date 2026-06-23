@@ -6,7 +6,7 @@ const capabilities = [
   'Clone and scan a public GitHub repository.',
   'Detect languages, frameworks, architecture patterns, and operational signals.',
   'Estimate product potential, monetization paths, and rebuild effort.',
-  'Persist structured reports locally for follow-up review.',
+  'Keep recent reports available through server storage plus browser cache fallback.',
 ];
 
 export default function HomePage() {
