@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { buildRepositoryMetadata, parseGitHubRepositoryUrl } from '@/src/lib/analysis/github';
+import { getWritableAppPath } from '@/src/lib/runtime/storage';
 import type {
   AnalysisReport,
   ArchitectureAnalysis,
@@ -19,7 +20,7 @@ import type {
 const execFileAsync = promisify(execFile);
 const MAX_FILES = Number(process.env.ANALYSIS_MAX_FILES ?? 350);
 const ROOT = process.cwd();
-const TMP_ROOT = path.join(ROOT, '.tmp', 'repos');
+const TMP_ROOT = getWritableAppPath('repos');
 const LANGUAGE_MAP: Record<string, string> = {
   '.ts': 'TypeScript',
   '.tsx': 'TypeScript',
