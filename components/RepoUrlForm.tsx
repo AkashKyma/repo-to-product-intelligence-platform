@@ -3,11 +3,13 @@
 import { useRouter } from 'next/navigation';
 import { FormEvent, useMemo, useState } from 'react';
 import { ExampleRepoButtons } from '@/components/ExampleRepoButtons';
+import { cacheBrowserReport } from '@/src/lib/persistence/report-cache';
+import type { AnalysisReport } from '@/src/types/report';
 
 const statusCopy: Record<string, string> = {
   idle: 'Paste a public GitHub URL to generate a technical and commercial intelligence report.',
   validating: 'Validating the repository URL…',
-  analyzing: 'Cloning the repository and synthesizing the report…',
+  analyzing: 'Fetching and analyzing the repository…',
   redirecting: 'Report ready. Redirecting…',
 };
 
@@ -42,12 +44,17 @@ export function RepoUrlForm() {
         body: JSON.stringify({ repoUrl: trimmed }),
       });
 
-      const payload = (await response.json()) as { error?: string; reportId?: string };
+      const payload = (await response.json()) as {
+        error?: string;
+        reportId?: string;
+        report?: AnalysisReport;
+      };
 
-      if (!response.ok || !payload.reportId) {
+      if (!response.ok || !payload.reportId || !payload.report) {
         throw new Error(payload.error ?? 'Analysis failed.');
       }
 
+      cacheBrowserReport(payload.report);
       setStatus('redirecting');
       router.push(`/reports/${payload.reportId}`);
     } catch (submissionError) {

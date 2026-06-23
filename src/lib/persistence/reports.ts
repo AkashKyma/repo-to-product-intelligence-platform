@@ -14,8 +14,13 @@ function getReportPath(reportId: string) {
 }
 
 export async function saveReport(report: AnalysisReport) {
-  await ensureReportsDirectory();
-  await fs.writeFile(getReportPath(report.reportId), JSON.stringify(report, null, 2), 'utf8');
+  try {
+    await ensureReportsDirectory();
+    await fs.writeFile(getReportPath(report.reportId), JSON.stringify(report, null, 2), 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function getReport(reportId: string) {
@@ -28,18 +33,22 @@ export async function getReport(reportId: string) {
 }
 
 export async function listReports(limit = 20) {
-  await ensureReportsDirectory();
-  const entries = await fs.readdir(REPORTS_DIR);
-  const reports = await Promise.all(
-    entries
-      .filter((entry) => entry.endsWith('.json'))
-      .map(async (entry) => {
-        const raw = await fs.readFile(path.join(REPORTS_DIR, entry), 'utf8');
-        return JSON.parse(raw) as AnalysisReport;
-      }),
-  );
+  try {
+    await ensureReportsDirectory();
+    const entries = await fs.readdir(REPORTS_DIR);
+    const reports = await Promise.all(
+      entries
+        .filter((entry) => entry.endsWith('.json'))
+        .map(async (entry) => {
+          const raw = await fs.readFile(path.join(REPORTS_DIR, entry), 'utf8');
+          return JSON.parse(raw) as AnalysisReport;
+        }),
+    );
 
-  return reports
-    .sort((a, b) => new Date(b.repo.analyzedAt).getTime() - new Date(a.repo.analyzedAt).getTime())
-    .slice(0, limit);
+    return reports
+      .sort((a, b) => new Date(b.repo.analyzedAt).getTime() - new Date(a.repo.analyzedAt).getTime())
+      .slice(0, limit);
+  } catch {
+    return [] as AnalysisReport[];
+  }
 }
