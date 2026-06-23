@@ -15,6 +15,7 @@ import type {
   FeatureInference,
   RawSignals,
   RebuildRecommendation,
+  RepositoryMetadata,
 } from '@/src/types/report';
 
 const execFileAsync = promisify(execFile);
@@ -45,6 +46,8 @@ const LANGUAGE_MAP: Record<string, string> = {
 };
 const TEXT_EXTENSIONS = new Set(Object.keys(LANGUAGE_MAP).concat(['.env', '.toml', '.ini', '.txt']));
 const IGNORED_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'build', 'coverage', 'vendor', 'target', '.turbo']);
+const GITHUB_API_BASE_URL = 'https://api.github.com';
+const GITHUB_RAW_BASE_URL = 'https://raw.githubusercontent.com';
 
 interface ScannedFile {
   path: string;
@@ -68,15 +71,39 @@ interface RepoScan {
   topLevelDirectories: string[];
 }
 
+interface GitHubRepositoryApiResponse {
+  default_branch?: string;
+}
+
+interface GitHubTreeApiResponse {
+  truncated?: boolean;
+  tree?: Array<{
+    path: string;
+    type: 'blob' | 'tree';
+  }>;
+}
+
 export async function analyzeRepository(repoUrl: string): Promise<AnalysisReport> {
   const repo = buildRepositoryMetadata(repoUrl);
   const reportId = createReportId(repo.displayName);
   const cloneDir = path.join(TMP_ROOT, reportId);
-
-  await clonePublicRepository(repo.cloneUrl, cloneDir);
+  let usedLocalClone = false;
 
   try {
-    const scan = await scanRepository(cloneDir);
+    let scan: RepoScan;
+
+    try {
+      await clonePublicRepository(repo.cloneUrl, cloneDir);
+      usedLocalClone = true;
+      scan = await scanRepository(cloneDir);
+    } catch (error) {
+      if (!isMissingGitBinaryError(error)) {
+        throw error;
+      }
+
+      scan = await scanRepositoryFromGitHub(repo);
+    }
+
     const stack = detectStack(scan);
     const architecture = inferArchitecture(scan, stack);
     const features = inferFeatures(scan);
@@ -116,7 +143,7 @@ export async function analyzeRepository(repoUrl: string): Promise<AnalysisReport
 
     return report;
   } finally {
-    if (String(process.env.KEEP_CLONES).toLowerCase() !== 'true') {
+    if (usedLocalClone && String(process.env.KEEP_CLONES).toLowerCase() !== 'true') {
       await fs.rm(cloneDir, { recursive: true, force: true });
     }
   }
@@ -141,6 +168,178 @@ async function clonePublicRepository(cloneUrl: string, cloneDir: string) {
     const message = error instanceof Error ? error.message : 'Unknown git clone failure';
     throw new Error(`Unable to clone repository. Confirm the repo is public and reachable. ${message}`);
   }
+}
+
+function isMissingGitBinaryError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return /spawn\s+git\s+enoent/i.test(message);
+}
+
+async function scanRepositoryFromGitHub(repo: RepositoryMetadata): Promise<RepoScan> {
+  const defaultBranch = await fetchDefaultBranch(repo.owner, repo.name);
+  const tree = await fetchRepositoryTree(repo.owner, repo.name, defaultBranch);
+  const files: ScannedFile[] = [];
+  const directories = new Set<string>();
+  const manifestFiles = new Set<string>();
+  const topLevelDirectories = new Set<string>();
+
+  for (const entry of tree) {
+    if (entry.type === 'tree') {
+      if (!isIgnoredPath(entry.path)) {
+        directories.add(entry.path);
+        const topLevelDirectory = entry.path.split('/')[0];
+        if (topLevelDirectory) {
+          topLevelDirectories.add(topLevelDirectory);
+        }
+      }
+      continue;
+    }
+
+    if (files.length >= MAX_FILES || isIgnoredPath(entry.path)) {
+      continue;
+    }
+
+    addDirectorySignals(entry.path, directories, topLevelDirectories);
+
+    files.push({
+      path: entry.path,
+      extension: path.extname(entry.path).toLowerCase(),
+      preview: '',
+    });
+
+    const fileName = path.basename(entry.path);
+    if (isManifestFile(fileName)) {
+      manifestFiles.add(entry.path);
+    }
+  }
+
+  const packageSignal = manifestFiles.has('package.json')
+    ? await fetchPackageSignal(repo.owner, repo.name, defaultBranch, 'package.json')
+    : { dependencies: [], devDependencies: [], hasBin: false };
+
+  const readmePath = files.find((file) => /^readme/i.test(path.basename(file.path)))?.path;
+  const readmeExcerpt = readmePath
+    ? await fetchGitHubTextFile(repo.owner, repo.name, defaultBranch, readmePath, 4000)
+    : '';
+
+  return {
+    files,
+    directories: Array.from(directories).sort(),
+    manifestFiles: Array.from(manifestFiles).sort(),
+    packageSignal,
+    readmeExcerpt,
+    topLevelDirectories: Array.from(topLevelDirectories).sort(),
+  };
+}
+
+function isIgnoredPath(relativePath: string) {
+  return relativePath.split('/').some((segment) => IGNORED_DIRS.has(segment));
+}
+
+function addDirectorySignals(
+  relativePath: string,
+  directories: Set<string>,
+  topLevelDirectories: Set<string>,
+) {
+  const parentDirectory = path.posix.dirname(relativePath);
+
+  if (parentDirectory === '.') {
+    return;
+  }
+
+  const segments = parentDirectory.split('/');
+  for (let index = 0; index < segments.length; index += 1) {
+    const directoryPath = segments.slice(0, index + 1).join('/');
+    directories.add(directoryPath);
+  }
+
+  const topLevelDirectory = segments[0];
+  if (topLevelDirectory) {
+    topLevelDirectories.add(topLevelDirectory);
+  }
+}
+
+function getGitHubHeaders() {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'repo-to-product-intelligence-platform',
+  };
+  const token = process.env.GITHUB_TOKEN?.trim();
+
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  return headers;
+}
+
+async function fetchDefaultBranch(owner: string, name: string) {
+  const response = await fetch(`${GITHUB_API_BASE_URL}/repos/${owner}/${name}`, {
+    headers: getGitHubHeaders(),
+    cache: 'no-store',
+  });
+
+  if (!response.ok) {
+    throw new Error(`Unable to inspect repository metadata from GitHub API (${response.status}).`);
+  }
+
+  const payload = await response.json() as GitHubRepositoryApiResponse;
+  if (!payload.default_branch) {
+    throw new Error('GitHub API response did not include a default branch.');
+  }
+
+  return payload.default_branch;
+}
+
+async function fetchRepositoryTree(owner: string, name: string, defaultBranch: string) {
+  const response = await fetch(
+    `${GITHUB_API_BASE_URL}/repos/${owner}/${name}/git/trees/${encodeURIComponent(defaultBranch)}?recursive=1`,
+    {
+      headers: getGitHubHeaders(),
+      cache: 'no-store',
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error(`Unable to inspect repository contents from GitHub API (${response.status}).`);
+  }
+
+  const payload = await response.json() as GitHubTreeApiResponse;
+  if (!Array.isArray(payload.tree)) {
+    throw new Error('GitHub API response did not include a repository tree.');
+  }
+
+  return payload.tree.sort((left, right) => left.path.localeCompare(right.path));
+}
+
+async function fetchPackageSignal(owner: string, name: string, defaultBranch: string, filePath: string): Promise<PackageSignal> {
+  try {
+    const raw = await fetchGitHubTextFile(owner, name, defaultBranch, filePath);
+    return readPackageSignalFromText(raw);
+  } catch {
+    return {
+      dependencies: [],
+      devDependencies: [],
+      hasBin: false,
+    };
+  }
+}
+
+async function fetchGitHubTextFile(owner: string, name: string, defaultBranch: string, filePath: string, maxLength?: number) {
+  const encodedPath = filePath.split('/').map((segment) => encodeURIComponent(segment)).join('/');
+  const response = await fetch(`${GITHUB_RAW_BASE_URL}/${owner}/${name}/${encodeURIComponent(defaultBranch)}/${encodedPath}`, {
+    headers: {
+      'User-Agent': 'repo-to-product-intelligence-platform',
+    },
+    cache: 'no-store',
+  });
+
+  if (!response.ok) {
+    throw new Error(`Unable to read ${filePath} from GitHub (${response.status}).`);
+  }
+
+  const content = await response.text();
+  return typeof maxLength === 'number' ? content.slice(0, maxLength) : content;
 }
 
 async function scanRepository(repoDir: string): Promise<RepoScan> {
@@ -234,19 +433,7 @@ async function readPreview(filePath: string) {
 async function readPackageSignal(filePath: string): Promise<PackageSignal> {
   try {
     const raw = await fs.readFile(filePath, 'utf8');
-    const parsed = JSON.parse(raw) as {
-      dependencies?: Record<string, string>;
-      devDependencies?: Record<string, string>;
-      packageManager?: string;
-      bin?: string | Record<string, string>;
-    };
-
-    return {
-      dependencies: Object.keys(parsed.dependencies ?? {}),
-      devDependencies: Object.keys(parsed.devDependencies ?? {}),
-      packageManager: parsed.packageManager,
-      hasBin: Boolean(parsed.bin),
-    };
+    return readPackageSignalFromText(raw);
   } catch {
     return {
       dependencies: [],
@@ -254,6 +441,22 @@ async function readPackageSignal(filePath: string): Promise<PackageSignal> {
       hasBin: false,
     };
   }
+}
+
+function readPackageSignalFromText(raw: string): PackageSignal {
+  const parsed = JSON.parse(raw) as {
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+    packageManager?: string;
+    bin?: string | Record<string, string>;
+  };
+
+  return {
+    dependencies: Object.keys(parsed.dependencies ?? {}),
+    devDependencies: Object.keys(parsed.devDependencies ?? {}),
+    packageManager: parsed.packageManager,
+    hasBin: Boolean(parsed.bin),
+  };
 }
 
 function isManifestFile(fileName: string) {

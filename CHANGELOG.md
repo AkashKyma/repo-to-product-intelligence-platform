@@ -1,5 +1,20 @@
 # Changelog
 
+## [PAP-456] - 2026-06-23
+
+### Fixed
+
+- Documented the production failure reported in the ticket: `Unable to clone repository. Confirm the repo is public and reachable. spawn git ENOENT`.
+- Documented that repository analysis now falls back when the runtime cannot spawn the `git` binary.
+- Updated setup guidance so `git` is treated as optional for deployments that rely on the fallback path.
+- Clarified release-readiness expectations for environments where public GitHub access works but local cloning is unavailable.
+
+### Verified
+
+- Confirmed Grunt implementation commit exists: `910e555 feat(pap-456): add GitHub API fallback for repository analysis`
+- Confirmed the ticket-reported runtime error is the `spawn git ENOENT` clone failure.
+- Confirmed README and handoff docs now describe the fallback behavior and deployment implications.
+
 ## [PAP-455] - 2026-06-23
 
 ### Fixed
